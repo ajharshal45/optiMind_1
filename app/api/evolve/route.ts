@@ -1,11 +1,256 @@
+/**
+ * OPEN-MIND: Quantum-Inspired Idea Evolution API
+ * 
+ * This endpoint orchestrates the complete evolution process:
+ * 1. Extract Idea State Vector from raw idea (LLM)
+ * 2. Run quantum-inspired optimization (deterministic algorithm)
+ * 3. Generate human-readable explanations for variants (LLM)
+ * 4. Return optimized variants with recommendation
+ * 
+ * The OPTIMIZER generates variants. The LLM EXPLAINS them.
+ */
+
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { NextResponse } from 'next/server';
+import type { IdeaStateVector, OptimizedVariant, OptimizationStrategy } from '@/types';
+import { 
+  optimizeIdea, 
+  generateRecommendation, 
+  validateStateVector,
+  createDefaultStateVector 
+} from '@/lib/optimizer';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
+/**
+ * Step 1: Extract Idea State Vector from raw idea text
+ */
+async function extractStateVector(idea: string): Promise<{
+  stateVector: IdeaStateVector;
+  reasoning: Record<string, string>;
+}> {
+  const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+  const prompt = `You are an expert business analyst. Extract quantitative parameters from this idea.
+
+IDEA: "${idea}"
+
+Estimate each dimension on a 0-100 scale:
+
+- cost (0-100): 0=very cheap (<$5K), 50=moderate ($50-200K), 100=very expensive (>$1M)
+- impact (0-100): 0=niche (hundreds), 50=moderate (tens of thousands), 100=massive (millions)
+- feasibility (0-100): 0=very hard (cutting-edge), 50=moderate, 100=very easy (off-the-shelf)
+- complexity (0-100): 0=very simple, 50=moderate, 100=very complex (distributed systems)
+- time (0-100): 0=very fast (<1 month), 50=moderate (3-6 months), 100=very slow (>1 year)
+- risk (0-100): 0=very safe (proven), 50=moderate, 100=very risky (speculative)
+
+Return ONLY valid JSON:
+{
+  "stateVector": {
+    "cost": <number>,
+    "impact": <number>,
+    "feasibility": <number>,
+    "complexity": <number>,
+    "time": <number>,
+    "risk": <number>
+  },
+  "reasoning": {
+    "cost": "<brief reason>",
+    "impact": "<brief reason>",
+    "feasibility": "<brief reason>",
+    "complexity": "<brief reason>",
+    "time": "<brief reason>",
+    "risk": "<brief reason>"
+  }
+}`;
+
+  try {
+    const result = await model.generateContent(prompt);
+    const text = result.response.text();
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    
+    if (jsonMatch) {
+      const data = JSON.parse(jsonMatch[0]);
+      return {
+        stateVector: validateStateVector(data.stateVector),
+        reasoning: data.reasoning || {},
+      };
+    }
+  } catch (error) {
+    console.error('State vector extraction error:', error);
+  }
+
+  // Fallback to defaults
+  return {
+    stateVector: createDefaultStateVector(),
+    reasoning: { note: 'Default values used' },
+  };
+}
+
+/**
+ * Step 2: Generate human-readable explanations for optimized variants
+ * The LLM does NOT create variants - it EXPLAINS what the optimizer created
+ */
+async function explainVariants(
+  originalIdea: string,
+  baseState: IdeaStateVector,
+  variants: OptimizedVariant[]
+): Promise<OptimizedVariant[]> {
+  const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+  // Build a prompt that explains the mathematically generated variants
+  const variantDescriptions = variants.map((v, i) => {
+    const deltas = v.deltas;
+    return `
+Variant ${i + 1} (${v.strategy.toUpperCase()}-optimized):
+- Energy Score: ${v.energy.toFixed(3)} (lower = better trade-offs)
+- Parameter Changes from Base:
+  * Cost: ${baseState.cost.toFixed(0)} → ${v.state.cost.toFixed(0)} (${deltas.cost >= 0 ? '+' : ''}${deltas.cost.toFixed(0)})
+  * Impact: ${baseState.impact.toFixed(0)} → ${v.state.impact.toFixed(0)} (${deltas.impact >= 0 ? '+' : ''}${deltas.impact.toFixed(0)})
+  * Feasibility: ${baseState.feasibility.toFixed(0)} → ${v.state.feasibility.toFixed(0)} (${deltas.feasibility >= 0 ? '+' : ''}${deltas.feasibility.toFixed(0)})
+  * Complexity: ${baseState.complexity.toFixed(0)} → ${v.state.complexity.toFixed(0)} (${deltas.complexity >= 0 ? '+' : ''}${deltas.complexity.toFixed(0)})
+  * Time: ${baseState.time.toFixed(0)} → ${v.state.time.toFixed(0)} (${deltas.time >= 0 ? '+' : ''}${deltas.time.toFixed(0)})
+  * Risk: ${baseState.risk.toFixed(0)} → ${v.state.risk.toFixed(0)} (${deltas.risk >= 0 ? '+' : ''}${deltas.risk.toFixed(0)})
+- Is Recommended: ${v.isRecommended ? 'YES' : 'NO'}`;
+  }).join('\n');
+
+  const prompt = `You are an expert innovation consultant. The quantum-inspired optimizer has generated these evolved variants from the original idea. Your job is to EXPLAIN each variant in human-readable terms.
+
+ORIGINAL IDEA: "${originalIdea}"
+
+BASE STATE VECTOR (extracted from idea):
+- Cost: ${baseState.cost}/100
+- Impact: ${baseState.impact}/100
+- Feasibility: ${baseState.feasibility}/100
+- Complexity: ${baseState.complexity}/100
+- Time: ${baseState.time}/100
+- Risk: ${baseState.risk}/100
+
+OPTIMIZED VARIANTS (generated by optimization algorithm):
+${variantDescriptions}
+
+For each variant, write:
+1. title: A catchy 5-7 word title that captures the strategy
+2. summary: One sentence summary of this approach
+3. description: 2-3 sentences explaining what this variant means in practice
+4. strengths: 3-4 specific advantages of this configuration
+5. tradeoffs: 2-3 specific trade-offs or considerations
+6. explanation: 2-3 sentences explaining WHY the optimizer chose these parameter values
+
+IMPORTANT: You are EXPLAINING variants the optimizer already created. Do NOT invent new ideas.
+Focus on translating the numerical changes into practical implications.
+
+Return ONLY valid JSON:
+{
+  "explanations": [
+    {
+      "title": "string",
+      "summary": "string",
+      "description": "string",
+      "strengths": ["string", "string", "string"],
+      "tradeoffs": ["string", "string"],
+      "explanation": "string"
+    }
+  ]
+}`;
+
+  try {
+    const result = await model.generateContent(prompt);
+    const text = result.response.text();
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+
+    if (jsonMatch) {
+      const data = JSON.parse(jsonMatch[0]);
+      
+      // Merge explanations into variants
+      return variants.map((variant, i) => ({
+        ...variant,
+        title: data.explanations[i]?.title || getDefaultTitle(variant.strategy),
+        summary: data.explanations[i]?.summary || getDefaultSummary(variant.strategy),
+        description: data.explanations[i]?.description || '',
+        strengths: data.explanations[i]?.strengths || getDefaultStrengths(variant),
+        tradeoffs: data.explanations[i]?.tradeoffs || getDefaultTradeoffs(variant),
+        explanation: data.explanations[i]?.explanation || '',
+      }));
+    }
+  } catch (error) {
+    console.error('Variant explanation error:', error);
+  }
+
+  // Fallback: use default explanations
+  return variants.map(variant => ({
+    ...variant,
+    title: getDefaultTitle(variant.strategy),
+    summary: getDefaultSummary(variant.strategy),
+    description: getDefaultDescription(variant),
+    strengths: getDefaultStrengths(variant),
+    tradeoffs: getDefaultTradeoffs(variant),
+    explanation: `This variant was optimized for ${variant.strategy} with energy score ${variant.energy.toFixed(3)}.`,
+  }));
+}
+
+// Default content generators
+function getDefaultTitle(strategy: OptimizationStrategy): string {
+  const titles = {
+    impact: 'High-Impact Growth Strategy',
+    cost: 'Lean Cost-Efficient Approach',
+    balanced: 'Balanced Optimization Path',
+  };
+  return titles[strategy];
+}
+
+function getDefaultSummary(strategy: OptimizationStrategy): string {
+  const summaries = {
+    impact: 'Maximizes market reach and user acquisition potential.',
+    cost: 'Minimizes resource requirements while maintaining viability.',
+    balanced: 'Optimal trade-off between impact, cost, and feasibility.',
+  };
+  return summaries[strategy];
+}
+
+function getDefaultDescription(variant: OptimizedVariant): string {
+  return `This variant achieves an energy score of ${variant.energy.toFixed(3)}, representing ${
+    variant.isRecommended ? 'the optimal' : 'a competitive'
+  } balance of trade-offs for the ${variant.strategy} strategy.`;
+}
+
+function getDefaultStrengths(variant: OptimizedVariant): string[] {
+  const strengths: string[] = [];
+  
+  if (variant.state.impact > 70) strengths.push('High market impact potential');
+  if (variant.state.cost < 40) strengths.push('Cost-efficient implementation');
+  if (variant.state.feasibility > 70) strengths.push('Highly feasible execution');
+  if (variant.state.risk < 40) strengths.push('Lower risk profile');
+  if (variant.state.time < 40) strengths.push('Faster time-to-market');
+  if (variant.state.complexity < 40) strengths.push('Simpler architecture');
+  
+  if (strengths.length < 3) {
+    strengths.push(`Optimized for ${variant.strategy}`);
+    strengths.push(`Energy score: ${variant.energy.toFixed(3)}`);
+  }
+  
+  return strengths.slice(0, 4);
+}
+
+function getDefaultTradeoffs(variant: OptimizedVariant): string[] {
+  const tradeoffs: string[] = [];
+  
+  if (variant.state.cost > 60) tradeoffs.push('Higher implementation costs');
+  if (variant.state.risk > 60) tradeoffs.push('Elevated risk factors');
+  if (variant.state.time > 60) tradeoffs.push('Longer development timeline');
+  if (variant.state.complexity > 60) tradeoffs.push('Increased system complexity');
+  if (variant.state.impact < 40) tradeoffs.push('Limited initial reach');
+  
+  if (tradeoffs.length < 2) {
+    tradeoffs.push('Requires careful execution');
+  }
+  
+  return tradeoffs.slice(0, 3);
+}
+
 export async function POST(request: Request) {
   try {
-    const { idea, goal } = await request.json();
+    const { idea, goal, constraints } = await request.json();
 
     if (!idea || !goal) {
       return NextResponse.json(
@@ -14,119 +259,90 @@ export async function POST(request: Request) {
       );
     }
 
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const strategy = goal as OptimizationStrategy;
 
-    const prompt = `You are an expert innovation consultant. Analyze this idea and generate 3 evolved variants optimized for different goals.
+    // ====== STEP 1: Extract Idea State Vector (LLM) ======
+    console.log('[EVOLVE] Step 1: Extracting state vector...');
+    const { stateVector: baseState, reasoning } = await extractStateVector(idea);
+    console.log('[EVOLVE] Base state vector:', baseState);
 
-Original Idea: ${idea}
+    // ====== STEP 2: Run Quantum-Inspired Optimization (NO LLM) ======
+    console.log('[EVOLVE] Step 2: Running optimization...');
+    const { variants: optimizedVariants, metadata } = optimizeIdea(baseState, strategy);
+    console.log('[EVOLVE] Optimization complete:', {
+      variantsGenerated: optimizedVariants.length,
+      iterationsRun: metadata.iterationsRun,
+      statesExplored: metadata.statesExplored,
+    });
 
-Primary Goal: ${goal}
+    // ====== STEP 3: Generate Recommendation (NO LLM) ======
+    console.log('[EVOLVE] Step 3: Generating recommendation...');
+    const recommendation = generateRecommendation(optimizedVariants, baseState, strategy);
+    console.log('[EVOLVE] Recommendation:', recommendation.variantId);
 
-Generate 3 variants:
-1. Impact-Optimized: Maximum reach and effectiveness
-2. Cost-Optimized: Budget-friendly and resource-efficient  
-3. Balanced: Equal weight to impact, cost, and feasibility
+    // ====== STEP 4: Explain Variants (LLM) ======
+    console.log('[EVOLVE] Step 4: Generating explanations...');
+    const explainedVariants = await explainVariants(idea, baseState, optimizedVariants);
 
-For each variant, provide:
-- title (concise, 5-7 words)
-- summary (one sentence)
-- description (2-3 sentences explaining the approach)
-- strengths (3-4 bullet points)
-- tradeoffs (2-3 bullet points)
-- scores (0-100 for impact, cost efficiency, and feasibility)
+    // ====== Build Response ======
+    // Convert to legacy format for backward compatibility
+    const legacyVariants = explainedVariants.map(v => ({
+      title: v.title || getDefaultTitle(v.strategy),
+      summary: v.summary || getDefaultSummary(v.strategy),
+      description: v.description || '',
+      scores: {
+        impact: Math.round(v.state.impact),
+        cost: Math.round(100 - v.state.cost), // Invert: low cost = high score
+        feasibility: Math.round(v.state.feasibility),
+      },
+      strengths: v.strengths || [],
+      tradeoffs: v.tradeoffs || [],
+      // New optimization fields
+      stateVector: v.state,
+      energy: v.energy,
+      isRecommended: v.isRecommended,
+      deltas: v.deltas,
+      strategy: v.strategy,
+      explanation: v.explanation,
+    }));
 
-Return ONLY valid JSON in this exact format:
-{
-  "variants": [
-    {
-      "title": "string",
-      "summary": "string",
-      "description": "string",
-      "strengths": ["string", "string", "string"],
-      "tradeoffs": ["string", "string"],
-      "scores": {
-        "impact": number,
-        "cost": number,
-        "feasibility": number
-      }
-    }
-  ]
-}`;
-
-    const result = await model.generateContent(prompt);
-    const response = result.response;
-    const text = response.text();
-
-    // Parse JSON from response
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      throw new Error('No valid JSON in response');
-    }
-
-    const data = JSON.parse(jsonMatch[0]);
-
-    return NextResponse.json(data);
+    return NextResponse.json({
+      variants: legacyVariants,
+      recommendation,
+      baseStateVector: baseState,
+      extractionReasoning: reasoning,
+      optimizationMetadata: metadata,
+    });
   } catch (error) {
     console.error('Evolution error:', error);
     
-    // Fallback mock response
+    // Fallback with basic optimization (no LLM)
+    const fallbackBase = createDefaultStateVector();
+    const { variants, metadata } = optimizeIdea(fallbackBase, 'balanced');
+    const recommendation = generateRecommendation(variants, fallbackBase, 'balanced');
+
     return NextResponse.json({
-      variants: [
-        {
-          title: 'High-Impact Community Platform',
-          summary: 'Viral growth through gamification and social sharing',
-          description:
-            'Build a feature-rich platform with social networking capabilities, achievement systems, and viral sharing mechanisms to maximize user acquisition and engagement.',
-          strengths: [
-            'Exponential user growth potential through network effects',
-            'High engagement rates with gamification elements',
-            'Strong brand visibility and market presence',
-            'Multiple monetization opportunities',
-          ],
-          tradeoffs: [
-            'Higher initial development costs ($150K-200K)',
-            'Longer time to market (6-9 months)',
-            'Requires larger team and ongoing maintenance',
-          ],
-          scores: { impact: 92, cost: 45, feasibility: 68 },
+      variants: variants.map(v => ({
+        title: getDefaultTitle(v.strategy),
+        summary: getDefaultSummary(v.strategy),
+        description: getDefaultDescription(v),
+        scores: {
+          impact: Math.round(v.state.impact),
+          cost: Math.round(100 - v.state.cost),
+          feasibility: Math.round(v.state.feasibility),
         },
-        {
-          title: 'Lean MVP Launch Strategy',
-          summary: 'Minimal viable product with core features only',
-          description:
-            'Start with essential functionality using no-code tools and existing platforms. Focus on validating the core value proposition with minimal investment.',
-          strengths: [
-            'Launch in 4-6 weeks with $10K-20K budget',
-            'Quick market validation and user feedback',
-            'Low financial risk and easy pivoting',
-            'Can bootstrap or self-fund initially',
-          ],
-          tradeoffs: [
-            'Limited feature set may reduce initial appeal',
-            'Scalability challenges as user base grows',
-            'May need to rebuild for long-term growth',
-          ],
-          scores: { impact: 58, cost: 88, feasibility: 92 },
-        },
-        {
-          title: 'Balanced Growth Platform',
-          summary: 'Phased rollout balancing quality and efficiency',
-          description:
-            'Develop core features with modern tech stack, launch regionally, then expand. Combines solid architecture with controlled costs through iterative releases.',
-          strengths: [
-            'Sustainable development pace and budget',
-            'Quality codebase ready for scaling',
-            'Manageable team size (3-5 developers)',
-            'Good user experience without bloat',
-          ],
-          tradeoffs: [
-            'Moderate time to market (3-4 months)',
-            'May miss some early adopter opportunities',
-            'Regional launch limits initial reach',
-          ],
-          scores: { impact: 75, cost: 72, feasibility: 82 },
-        },
-      ],
+        strengths: getDefaultStrengths(v),
+        tradeoffs: getDefaultTradeoffs(v),
+        stateVector: v.state,
+        energy: v.energy,
+        isRecommended: v.isRecommended,
+        deltas: v.deltas,
+        strategy: v.strategy,
+      })),
+      recommendation,
+      baseStateVector: fallbackBase,
+      optimizationMetadata: metadata,
+      isFallback: true,
     });
   }
 }

@@ -13,8 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "OptiMind - AI Idea Evolution Engine",
-  description: "Transform your ideas with AI-powered analysis and optimization",
+  title: "OPEN-MIND | Quantum-Inspired Idea Optimization Engine",
+  description: "OPEN-MIND doesn't generate ideas — it evolves them by simulating real-world trade-offs and helping teams decide which version of an idea should exist. Built for open innovation.",
+  keywords: ["idea optimization", "quantum-inspired", "open innovation", "trade-off simulation", "decision support", "hackathon"],
 };
 
 export default function RootLayout({
